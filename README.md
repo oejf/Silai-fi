@@ -15,9 +15,11 @@ In PowerShell, for example:
 ```powershell
 $env:DJANGO_SECRET_KEY = "your-generated-secret-key"
 $env:DB_PASSWORD = "your-database-password"
+$env:DJANGO_DEBUG = "true"
 ```
 
 Do not commit real credentials.
+`DJANGO_DEBUG` defaults to `false`; enable it only for local development.
 
 ## Onboarding API
 
