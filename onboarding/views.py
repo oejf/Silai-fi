@@ -1,12 +1,15 @@
 import uuid
+
+from django.contrib.auth.hashers import check_password, make_password
 from django.core.files.storage import default_storage
 from django.db import transaction
 from django.utils import timezone
-from rest_framework import status
+from rest_framework import permissions, status
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+from .authentication import OnboardingTokenAuthentication, issue_token
 from .models import (
     Locality,
     LocationRecord,
@@ -41,7 +44,7 @@ class RegisterView(APIView):
 
         user = UserAccount.objects.create(
             phone_or_email=data["phone_or_email"],
-            password_credential=data["password"],
+            password_hash=make_password(data["password"]),
             role=data["role"],
             consent_accepted_at=timezone.now(),
         )
@@ -61,6 +64,7 @@ class RegisterView(APIView):
                 "area_name": area_name,
                 "is_within_pilot_area": is_pilot,
                 "masked_address_label": masked_label,
+                "token": issue_token(user),
             },
             status=status.HTTP_201_CREATED,
         )
@@ -74,11 +78,10 @@ class LoginView(APIView):
 
         data = serializer.validated_data
         user = UserAccount.objects.filter(
-            phone_or_email=data["phone_or_email"],
-            password_credential=data["password"],
+            phone_or_email=data["phone_or_email"]
         ).first()
 
-        if not user:
+        if not user or not check_password(data["password"], user.password_hash):
             return Response(
                 {"detail": "Invalid credentials."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -89,12 +92,15 @@ class LoginView(APIView):
                 "user_id": str(user.id),
                 "role": user.role,
                 "verification_status": user.verification_status,
+                "token": issue_token(user),
             },
             status=status.HTTP_200_OK,
         )
 
 
 class SelfieUploadView(APIView):
+    authentication_classes = [OnboardingTokenAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
     parser_classes = [MultiPartParser, FormParser]
 
     def post(self, request):
@@ -102,15 +108,8 @@ class SelfieUploadView(APIView):
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
 
-        data = serializer.validated_data
-        user = UserAccount.objects.filter(id=data["user_id"]).first()
-        if not user:
-            return Response(
-                {"detail": "User not found."},
-                status=status.HTTP_404_NOT_FOUND,
-            )
-
-        selfie_file = data["selfie"]
+        user = request.user
+        selfie_file = serializer.validated_data["selfie"]
         storage_path = f"selfies/{user.id}_{uuid.uuid4().hex}_{selfie_file.name}"
         saved_key = default_storage.save(storage_path, selfie_file)
 
@@ -126,6 +125,30 @@ class SelfieUploadView(APIView):
                 "user_id": str(user.id),
                 "verification_status": user.verification_status,
                 "selfie_key": saved_key,
+            },
+            status=status.HTTP_200_OK,
+        )
+
+
+class OnboardingStatusView(APIView):
+    authentication_classes = [OnboardingTokenAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request):
+        try:
+            location = request.user.location_record
+        except LocationRecord.DoesNotExist:
+            return Response(
+                {"detail": "Location record not found."},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+
+        return Response(
+            {
+                "user_id": str(request.user.id),
+                "verification_status": request.user.verification_status,
+                "area_name": location.area_name,
+                "masked_address_label": location.masked_address_label,
             },
             status=status.HTTP_200_OK,
         )

@@ -28,5 +28,4 @@ class LoginSerializer(serializers.Serializer):
 
 
 class SelfieUploadSerializer(serializers.Serializer):
-    user_id = serializers.UUIDField()
     selfie = serializers.ImageField()

@@ -22,7 +22,7 @@ class VerificationStatus(models.TextChoices):
 class UserAccount(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     phone_or_email = models.CharField(max_length=255, unique=True)
-    password_credential = models.CharField(max_length=255)
+    password_hash = models.CharField(max_length=128)
     role = models.CharField(max_length=20, choices=Role.choices)
     consent_accepted_at = models.DateTimeField(null=True, blank=True)
     verification_status = models.CharField(
@@ -31,6 +31,14 @@ class UserAccount(models.Model):
         default=VerificationStatus.PENDING,
     )
     created_at = models.DateTimeField(auto_now_add=True)
+
+    @property
+    def is_authenticated(self):
+        return True
+
+    @property
+    def is_anonymous(self):
+        return False
 
 
 class LocationRecord(models.Model):

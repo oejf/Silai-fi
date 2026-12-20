@@ -1,6 +1,7 @@
 import io
 import shutil
 import tempfile
+from django.contrib.auth.hashers import check_password
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from django.urls import reverse
@@ -56,6 +57,8 @@ class Sprint1OnboardingTDDTests(TestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
 
         user = UserAccount.objects.get(phone_or_email="tailor2@example.com")
+        self.assertNotEqual(user.password_hash, "testpassword123")
+        self.assertTrue(check_password("testpassword123", user.password_hash))
         self.assertEqual(user.verification_status, VerificationStatus.PENDING)
         self.assertEqual(user.location_record.area_name, Locality.JOHAR_TOWN)
         self.assertTrue(user.location_record.is_within_pilot_area)
@@ -104,6 +107,37 @@ class Sprint1OnboardingTDDTests(TestCase):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("user_id", response.data)
+        self.assertIn("token", response.data)
+
+        status_response = self.client.get(
+            reverse("onboarding-status"),
+            HTTP_AUTHORIZATION=f"Bearer {response.data['token']}",
+        )
+        self.assertEqual(status_response.status_code, status.HTTP_200_OK)
+
+    def test_login_rejects_an_incorrect_password(self):
+        self.client.post(
+            reverse("register"),
+            {
+                "phone_or_email": "incorrect-password@example.com",
+                "password": "correct-password",
+                "role": Role.CUSTOMER,
+                "consent_accepted": True,
+                "latitude": 31.4697,
+                "longitude": 74.2728,
+            },
+            format="json",
+        )
+
+        response = self.client.post(
+            reverse("login"),
+            {
+                "phone_or_email": "incorrect-password@example.com",
+                "password": "wrong-password",
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_selfie_upload_updates_onboarding_status(self):
         reg = self.client.post(
@@ -127,11 +161,51 @@ class Sprint1OnboardingTDDTests(TestCase):
 
         response = self.client.post(
             reverse("upload-selfie"),
-            {"user_id": user_id, "selfie": dummy_selfie},
+            {"selfie": dummy_selfie},
             format="multipart",
+            HTTP_AUTHORIZATION=f"Bearer {reg.data['token']}",
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
         user = UserAccount.objects.get(id=user_id)
         self.assertEqual(user.verification_status, VerificationStatus.SELFIE_CAPTURED)
         self.assertTrue(bool(user.selfie_onboarding.selfie_key))
+
+    def test_selfie_upload_requires_a_valid_bearer_token(self):
+        response = self.client.post(
+            reverse("upload-selfie"),
+            {},
+            format="multipart",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+        response = self.client.get(
+            reverse("onboarding-status"),
+            HTTP_AUTHORIZATION="Bearer invalid",
+        )
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+
+    def test_onboarding_status_returns_masked_location(self):
+        registration = self.client.post(
+            reverse("register"),
+            {
+                "phone_or_email": "status@example.com",
+                "password": "secret123",
+                "role": Role.CUSTOMER,
+                "consent_accepted": True,
+                "latitude": 31.4697,
+                "longitude": 74.2728,
+            },
+            format="json",
+        )
+
+        response = self.client.get(
+            reverse("onboarding-status"),
+            HTTP_AUTHORIZATION=f"Bearer {registration.data['token']}",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            response.data["verification_status"],
+            VerificationStatus.PENDING,
+        )
+        self.assertEqual(response.data["masked_address_label"], "Johar Town, Lahore")
