@@ -9,7 +9,14 @@ from PIL import Image
 from rest_framework import status
 from rest_framework.test import APIClient
 
-from .models import Locality, Role, UserAccount, VerificationStatus
+from .models import (
+    Locality,
+    Role,
+    StitchingRequest,
+    TailorProfile,
+    UserAccount,
+    VerificationStatus,
+)
 
 TEMP_MEDIA_ROOT = tempfile.mkdtemp()
 
@@ -209,3 +216,119 @@ class Sprint1OnboardingTDDTests(TestCase):
             VerificationStatus.PENDING,
         )
         self.assertEqual(response.data["masked_address_label"], "Johar Town, Lahore")
+
+
+@override_settings(MEDIA_ROOT=TEMP_MEDIA_ROOT)
+class Sprint2WorkflowTests(TestCase):
+    def setUp(self):
+        self.client = APIClient()
+
+    def _register(self, phone, role):
+        response = self.client.post(
+            reverse("register"),
+            {
+                "phone_or_email": phone,
+                "password": "secret123",
+                "role": role,
+                "consent_accepted": True,
+                "latitude": 31.4697,
+                "longitude": 74.2728,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        return response.data
+
+    def test_public_registration_rejects_administrator_role(self):
+        response = self.client.post(
+            reverse("register"),
+            {
+                "phone_or_email": "admin-public@example.com",
+                "password": "secret123",
+                "role": Role.ADMINISTRATOR,
+                "consent_accepted": True,
+                "latitude": 31.4697,
+                "longitude": 74.2728,
+            },
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_profile_language_and_verification_status_workflows(self):
+        session = self._register("profile@example.com", Role.CUSTOMER)
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {session['token']}"}
+
+        profile = self.client.put(
+            reverse("profile"),
+            {"name": "Ayesha", "area_name": Locality.JOHAR_TOWN},
+            format="json",
+            **auth,
+        )
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+        language = self.client.put(
+            reverse("language"),
+            {"preferred_language": "ur"},
+            format="json",
+            **auth,
+        )
+        self.assertEqual(language.status_code, status.HTTP_200_OK)
+        self.assertEqual(language.data["preferred_language"], "ur")
+
+    def test_tailor_profile_is_hidden_until_verified(self):
+        session = self._register("tailor-profile@example.com", Role.TAILOR)
+        auth = {"HTTP_AUTHORIZATION": f"Bearer {session['token']}"}
+        profile = self.client.put(
+            reverse("tailor-profile"),
+            {
+                "experience_years": 5,
+                "specialties": ["Bridal", "Alterations"],
+                "area_name": Locality.JOHAR_TOWN,
+            },
+            format="json",
+            **auth,
+        )
+        self.assertEqual(profile.status_code, status.HTTP_200_OK)
+        listing = self.client.get(reverse("tailor-list"), **auth)
+        self.assertEqual(listing.status_code, status.HTTP_200_OK)
+        self.assertEqual(listing.data, [])
+
+        UserAccount.objects.filter(id=session["user_id"]).update(
+            verification_status=VerificationStatus.VERIFIED
+        )
+        listing = self.client.get(reverse("tailor-list"), **auth)
+        self.assertEqual(len(listing.data), 1)
+        self.assertEqual(listing.data[0]["area_name"], Locality.JOHAR_TOWN)
+
+    def test_verified_customer_can_submit_stitching_request(self):
+        customer = self._register("customer-order@example.com", Role.CUSTOMER)
+        tailor = self._register("tailor-order@example.com", Role.TAILOR)
+        tailor_user = UserAccount.objects.get(id=tailor["user_id"])
+        tailor_user.verification_status = VerificationStatus.VERIFIED
+        tailor_user.save(update_fields=["verification_status"])
+        TailorProfile.objects.create(
+            user=tailor_user,
+            experience_years=4,
+            specialties=["Dresses"],
+            area_name=Locality.JOHAR_TOWN,
+        )
+        customer_user = UserAccount.objects.get(id=customer["user_id"])
+        customer_user.verification_status = VerificationStatus.VERIFIED
+        customer_user.save(update_fields=["verification_status"])
+
+        response = self.client.post(
+            reverse("stitching-request"),
+            {
+                "tailor": tailor["user_id"],
+                "garment_type": "Dress",
+                "fabric_details": "Silk, 3 meters",
+                "style_notes": "Long sleeves",
+                "measurements": {"chest": 36, "length": 42},
+                "deadline": "2027-01-20",
+                "budget": "5000.00",
+            },
+            format="json",
+            HTTP_AUTHORIZATION=f"Bearer {customer['token']}",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(StitchingRequest.objects.count(), 1)
+        self.assertEqual(response.data["status"], StitchingRequest.Status.OPEN)
